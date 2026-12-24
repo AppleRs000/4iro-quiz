@@ -22,8 +22,11 @@ button:disabled{opacity:.4}
 .c0{background:#d32f2f}.c1{background:#1565c0}.c2{background:#f9a825}.c3{background:#2e7d32}
 .choice{color:#fff;border-radius:16px;padding:24px;font-size:clamp(20px,3vw,40px);min-height:120px;display:flex;align-items:center;justify-content:center;gap:16px;overflow-wrap:anywhere}
 .choice.dim{opacity:.2}
-.pad{position:fixed;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px;padding:10px;background:#f7f7f2}
-.pad button{margin:0;font-size:22vmin;border-radius:24px}
+.play{position:fixed;inset:0;display:flex;flex-direction:column;gap:10px;padding:10px;background:#f7f7f2}
+.play h2{margin:4px 0;font-size:clamp(22px,4vmin,40px);max-height:35%;overflow:auto;flex-shrink:0}
+.pad{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.pad button{margin:0;padding:12px;border-radius:24px;overflow:auto;overflow-wrap:anywhere;font-size:clamp(20px,5vmin,48px)}
+.pad button b{display:block;font-size:clamp(32px,9vmin,90px);line-height:1.2}
 .code{font-size:clamp(60px,14vw,160px);letter-spacing:.1em}
 .name{display:inline-block;background:#fff;border-radius:20px;padding:8px 18px;margin:5px;font-size:24px;box-shadow:0 1px 4px #0002}
 .rank{font-size:clamp(22px,3vw,36px)}
@@ -100,7 +103,7 @@ function childRoom(code){
     if(r.state==='lobby') show(`<h1>${me} さん</h1><h2>みんながそろうまで<br>まってね</h2>`);
     else if(r.state==='question'){
       if(mine[r.qKey]!==undefined) return done();
-      show(`<div class="pad">${SHAPE.map((m,i)=>`<button class="c${i}" data-i="${i}">${m}</button>`).join('')}</div>`);
+      show(`<div class="play"><h2>${esc(r.question?.q)}</h2><div class="pad">${SHAPE.map((m,i)=>`<button class="c${i}" data-i="${i}"><b>${m}</b>${esc(r.question?.c?.[i])}</button>`).join('')}</div></div>`);
       on('.pad button',async b=>{
         const i=+b.dataset.i;mine[r.qKey]=i;done();
         try{await set(ref(db,`answers/${code}/${r.qKey}/${uid}`),{c:i,at:serverTimestamp()})}
@@ -189,7 +192,8 @@ function hostRoom({code,quiz}){
   const got=k=>Object.entries(answers[k]||{}).filter(([u])=>room.players?.[u]);
   const close=async()=>{if(!confirm('部屋を閉じますか？この回の結果は消えます。'))return;stop();
     try{await remove(ref(db,'answers/'+code));await remove(R)}catch(e){fail(e)}quizList()};
-  const ask=n=>update(R,{state:'question',qKey:'q'+n,startAt:serverTimestamp(),correct:null}).catch(fail);
+  // 児童の画面にも出すので、問題文と選択肢を送る（正解は送らない）
+  const ask=n=>update(R,{question:{q:quiz.questions[n].q,c:quiz.questions[n].c},state:'question',qKey:'q'+n,startAt:serverTimestamp(),correct:null}).catch(fail);
   const reveal=()=>{if(ending)return;ending=true;update(R,{state:'reveal',correct:quiz.questions[idx()].a}).catch(fail)};
   function count(){
     if(room.state==='lobby'){$('#names').innerHTML=players().map(([,p])=>`<span class="name">${esc(p.name)}</span>`).join('');
