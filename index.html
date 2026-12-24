@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>4色クイズ</title>
+<link href="https://fonts.googleapis.com/css2?family=Klee+One:wght@600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:"UD デジタル 教科書体 NK-R","UD Digi Kyokasho NK-R","UD デジタル 教科書体 N-R","Klee One",sans-serif}
+body{background:#f7f7f2;color:#222;min-height:100vh;touch-action:manipulation}
+main{max-width:1100px;margin:0 auto;padding:20px;text-align:center}
+h1{font-size:clamp(26px,4vw,44px);margin:12px 0}
+h2{font-size:clamp(24px,4.5vw,56px);margin:16px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+p{font-size:20px;margin:10px 0}
+input,select,textarea{font-size:20px;padding:10px;border:2px solid #999;border-radius:8px;margin:6px;background:#fff;color:#222;max-width:100%}
+.wide{width:100%;margin:6px 0}
+button{font-size:20px;padding:12px 24px;border:0;border-radius:10px;margin:6px;background:#333;color:#fff;cursor:pointer}
+button.sub{background:#ddd;color:#222}
+button:disabled{opacity:.4}
+.card{background:#fff;border-radius:14px;padding:16px;margin:14px 0;box-shadow:0 2px 8px #0002}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0}
+.c0{background:#d32f2f}.c1{background:#1565c0}.c2{background:#f9a825}.c3{background:#2e7d32}
+.choice{color:#fff;border-radius:16px;padding:24px;font-size:clamp(20px,3vw,40px);min-height:120px;display:flex;align-items:center;justify-content:center;gap:16px;overflow-wrap:anywhere}
+.choice.dim{opacity:.2}
+.pad{position:fixed;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px;padding:10px;background:#f7f7f2}
+.pad button{margin:0;font-size:22vmin;border-radius:24px}
+.code{font-size:clamp(60px,14vw,160px);letter-spacing:.1em}
+.name{display:inline-block;background:#fff;border-radius:20px;padding:8px 18px;margin:5px;font-size:24px;box-shadow:0 1px 4px #0002}
+.rank{font-size:clamp(22px,3vw,36px)}
+</style>
+</head>
+<body>
+<main id="app">読み込み中…</main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,signInAnonymously,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getDatabase,ref,get,set,update,remove,push,onValue,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import {firebaseConfig} from "./config.js";
+
+const app=document.getElementById('app');
+const SHAPE=['▲','●','■','★'];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=s=>app.querySelector(s);
+const on=(s,f)=>app.querySelectorAll(s).forEach(e=>e.onclick=()=>f(e));
+const show=h=>{app.innerHTML=h};
+const load=k=>{try{return JSON.parse(sessionStorage.getItem(k))}catch{return null}};
+const save=(k,v)=>{try{v?sessionStorage.setItem(k,JSON.stringify(v)):sessionStorage.removeItem(k)}catch{}};
+
+if(!firebaseConfig.apiKey){show('<h1>準備がまだです</h1><p>config.js に Firebase の値を貼りつけてください（README.md を見てください）。</p>');throw new Error('no config')}
+
+const fb=initializeApp(firebaseConfig), auth=getAuth(fb), db=getDatabase(fb);
+let offset=0, unsub=[], tick=null;
+onValue(ref(db,'.info/serverTimeOffset'),s=>offset=s.val()||0);
+const now=()=>Date.now()+offset;
+const stop=()=>{unsub.forEach(f=>f());unsub=[];clearInterval(tick)};
+const fail=e=>{console.error(e);alert('うまくいきませんでした。通信と設定を確かめてください。')};
+const isTeacher=location.hash==='#teacher';
+addEventListener('hashchange',()=>location.reload());
+
+await new Promise(r=>{const u=onAuthStateChanged(auth,()=>{u();r()})});
+isTeacher?teacherStart():childStart().catch(fail);
+
+/* ========== 児童 ========== */
+async function childStart(){
+  if(!auth.currentUser) await signInAnonymously(auth);
+  const s=load('child'); s?childRoom(s.code):joinForm();
+}
+function joinForm(msg=''){
+  stop();save('child',null);
+  show(`<h1>4色クイズ</h1><p>${esc(msg)}</p>
+  <p><input id="code" inputmode="numeric" maxlength="4" placeholder="部屋の番号"></p>
+  <p><input id="name" maxlength="10" placeholder="ニックネーム"></p>
+  <button id="go">入る</button><p style="margin-top:60px"><a href="#teacher">先生はこちら</a></p>`);
+  on('#go',async b=>{
+    const code=$('#code').value.normalize('NFKC').trim(), name=$('#name').value.trim();
+    if(!/^\d{4}$/.test(code)||!name) return alert('番号（4けた）とニックネームを入れてください');
+    b.disabled=true;
+    try{
+      const room=(await get(ref(db,'rooms/'+code))).val();
+      const uid=auth.currentUser.uid, players=room?.players||{};
+      if(!room) return joinForm('その番号の部屋はありません');
+      if(!players[uid]){
+        if(room.state!=='lobby') return joinForm('もう始まっています');
+        if(Object.keys(players).length>=room.max) return joinForm('部屋がいっぱいです');
+        if(Object.values(players).some(p=>p.name===name)) return joinForm('同じ名前の人がいます');
+        await set(ref(db,`rooms/${code}/players/${uid}`),{name});
+      }
+      save('child',{code});childRoom(code);
+    }catch(e){fail(e);b.disabled=false}
+  });
+}
+function childRoom(code){
+  stop();const uid=auth.currentUser.uid, mine={};let view='';
+  unsub.push(onValue(ref(db,'rooms/'+code),s=>{
+    const r=s.val();
+    if(!r) return joinForm('部屋は閉じられました');
+    if(!r.players?.[uid]) return joinForm();
+    const key=r.state+r.qKey;if(key===view)return;view=key;
+    const me=esc(r.players[uid].name), done=()=>show(`<h1>${me}</h1><h2>答えました！</h2>`);
+    if(r.state==='lobby') show(`<h1>${me} さん</h1><h2>みんながそろうまで<br>まってね</h2>`);
+    else if(r.state==='question'){
+      if(mine[r.qKey]!==undefined) return done();
+      show(`<div class="pad">${SHAPE.map((m,i)=>`<button class="c${i}" data-i="${i}">${m}</button>`).join('')}</div>`);
+      on('.pad button',async b=>{
+        const i=+b.dataset.i;mine[r.qKey]=i;done();
+        try{await set(ref(db,`answers/${code}/${r.qKey}/${uid}`),{c:i,at:serverTimestamp()})}
+        catch{show('<h2>この問題は受付が<br>おわりました</h2>')}
+      });
+    } else if(r.state==='reveal'){
+      const c=mine[r.qKey];
+      show(`<h1>${me}</h1><h2>${c===r.correct?'⭕ せいかい！':c===undefined?'画面を見てね':'❌ ざんねん'}</h2>`);
+    } else show('<h1>おしまい！</h1><h2>大きい画面を見てね</h2>');
+  },fail));
+}
+
+/* ========== 先生 ========== */
+function teacherStart(){
+  const u=auth.currentUser;
+  if(!u||u.isAnonymous) return login();
+  const h=load('host'); h?hostRoom(h):quizList();
+}
+function login(){
+  show(`<h1>先生ログイン</h1><p><input id="m" type="email" placeholder="メールアドレス"></p>
+  <p><input id="pw" type="password" placeholder="パスワード"></p><button id="go">ログイン</button><p><a href="#">児童の画面へ</a></p>`);
+  on('#go',async()=>{try{await signInWithEmailAndPassword(auth,$('#m').value.trim(),$('#pw').value);teacherStart()}catch{alert('メールかパスワードがちがいます')}});
+}
+const qref=(id='')=>ref(db,`quizzes/${auth.currentUser.uid}${id?'/'+id:''}`);
+async function quizList(){
+  stop();save('host',null);
+  let all={};try{all=(await get(qref())).val()||{}}catch(e){fail(e)}
+  show(`<h1>保存した問題</h1><button id="new">＋ 新しく作る</button>
+  ${Object.entries(all).map(([id,q])=>`<div class="card"><p>${esc(q.title)}（${q.questions.length}問）</p>
+    <button data-act="open" data-id="${id}">部屋を開く</button><button class="sub" data-act="edit" data-id="${id}">直す</button><button class="sub" data-act="del" data-id="${id}">消す</button></div>`).join('')}
+  <p><button class="sub" id="out">ログアウト</button></p>`);
+  on('#new',()=>edit(null,{title:'',questions:[blank()]}));
+  on('#out',async()=>{await signOut(auth);login()});
+  on('[data-act]',async b=>{
+    const id=b.dataset.id,q=all[id];
+    if(b.dataset.act==='edit') edit(id,structuredClone(q));
+    else if(b.dataset.act==='open') openForm(q);
+    else if(confirm(`「${q.title}」を消しますか？元にはもどせません。`)){try{await remove(qref(id));quizList()}catch(e){fail(e)}}
+  });
+}
+const blank=()=>({q:'',c:['','','',''],a:0});
+function edit(id,quiz){
+  const read=()=>{quiz.title=$('#title').value.trim();app.querySelectorAll('.q').forEach((d,n)=>{const x=quiz.questions[n];
+    x.q=d.querySelector('textarea').value.trim();x.c=[...d.querySelectorAll('input[type=text]')].map(e=>e.value.trim());x.a=+d.querySelector('select').value})};
+  const draw=()=>{
+    show(`<h1>問題を作る</h1><input id="title" class="wide" placeholder="クイズの名前" value="${esc(quiz.title)}">
+    ${quiz.questions.map((x,n)=>`<div class="card q"><p>第${n+1}問</p><textarea class="wide" rows="2" placeholder="問題文">${esc(x.q)}</textarea>
+      ${x.c.map((c,i)=>`<div style="display:flex;align-items:center"><span class="choice c${i}" style="min-height:0;padding:8px 14px;font-size:20px">${SHAPE[i]}</span><input type="text" style="flex:1" placeholder="選択肢${i+1}" value="${esc(c)}"></div>`).join('')}
+      <p>正解：<select>${SHAPE.map((m,i)=>`<option value="${i}" ${x.a===i?'selected':''}>${m} ${i+1}番</option>`).join('')}</select>
+      <button class="sub" data-del="${n}">この問題を消す</button></p></div>`).join('')}
+    <button class="sub" id="add">＋ 問題をふやす</button><p><button id="save">保存する</button><button class="sub" id="back">もどる</button></p>`);
+    on('#add',()=>{read();quiz.questions.push(blank());draw()});
+    on('[data-del]',b=>{if(quiz.questions.length>1&&confirm('この問題を消しますか？')){read();quiz.questions.splice(+b.dataset.del,1);draw()}});
+    on('#back',()=>{if(confirm('保存していない変更は消えます。もどりますか？'))quizList()});
+    on('#save',async()=>{read();
+      if(!quiz.title||quiz.questions.some(x=>!x.q||x.c.some(c=>!c))) return alert('名前・問題文・4つの選択肢をすべて入れてください');
+      try{await set(id?qref(id):push(qref()),quiz);quizList()}catch(e){fail(e)}});
+  };draw();
+}
+function openForm(quiz){
+  show(`<h1>${esc(quiz.title)}</h1><p>参加人数（最大）<input id="max" type="number" min="1" max="90" value="35"></p>
+  <p>1問の制限時間 <select id="lim">${[5,10,15,20,30,45,60,90].map(s=>`<option value="${s}" ${s===20?'selected':''}>${s}秒</option>`).join('')}</select></p>
+  <button id="go">部屋を開く</button><button class="sub" id="back">もどる</button>`);
+  on('#back',quizList);
+  on('#go',async b=>{
+    const max=+$('#max').value, limit=+$('#lim').value;
+    if(!(max>=1&&max<=90)) return alert('人数は1〜90にしてください');
+    b.disabled=true;
+    for(let n=0;n<10;n++){
+      const code=String(Math.floor(1000+Math.random()*9000));
+      try{
+        // ほかの先生の部屋と同じ番号なら、書き込みが断られるので選び直す
+        if((await get(ref(db,'rooms/'+code))).exists()) continue;
+        await set(ref(db,'rooms/'+code),{host:auth.currentUser.uid,state:'lobby',qKey:'q0',max,limit});
+        const h={code,quiz};save('host',h);return hostRoom(h);
+      }catch(e){console.error(e)}
+    }
+    fail('open');b.disabled=false;
+  });
+}
+function hostRoom({code,quiz}){
+  stop();let room=null,answers={},view='',ending=false;
+  const R=ref(db,'rooms/'+code), total=quiz.questions.length;
+  const players=()=>Object.entries(room?.players||{});
+  const idx=()=>+room.qKey.slice(1);
+  const got=k=>Object.entries(answers[k]||{}).filter(([u])=>room.players?.[u]);
+  const close=async()=>{if(!confirm('部屋を閉じますか？この回の結果は消えます。'))return;stop();
+    try{await remove(ref(db,'answers/'+code));await remove(R)}catch(e){fail(e)}quizList()};
+  const ask=n=>update(R,{state:'question',qKey:'q'+n,startAt:serverTimestamp(),correct:null}).catch(fail);
+  const reveal=()=>{if(ending)return;ending=true;update(R,{state:'reveal',correct:quiz.questions[idx()].a}).catch(fail)};
+  function count(){
+    if(room.state==='lobby'){$('#names').innerHTML=players().map(([,p])=>`<span class="name">${esc(p.name)}</span>`).join('');
+      $('#num').textContent=players().length;$('#start').disabled=!players().length}
+    if(room.state==='question'){const n=got(room.qKey).length;$('#num').textContent=n;if(players().length&&n>=players().length)reveal()}
+  }
+  function results(){
+    return players().map(([u,p])=>{let score=0,right=0,time=0,done=0;
+      quiz.questions.forEach((x,n)=>{const a=answers['q'+n]?.[u];if(!a)return;
+        const t=a.at-(room.times?.['q'+n]??a.at);done++;time+=Math.max(0,t)/1000;
+        if(a.c===x.a){right++;score+=Math.round(1000-500*Math.min(1,Math.max(0,t/(room.limit*1000))))}});
+      return{name:p.name,score,right,avg:done?time/done:null}}).sort((a,b)=>b.score-a.score);
+  }
+  function final(){
+    const list=results(), rate=Math.round(100*list.reduce((s,p)=>s+p.right,0)/(total*list.length||1));
+    let rank=0,prev=null;list.forEach((p,i)=>{if(p.score!==prev){rank=i+1;prev=p.score}p.rank=rank});
+    show(`<h1>けっか発表</h1><h2>クラスの正答率 ${rate}％</h2><div id="list"></div>
+    <p><label>表示する順位：<select id="top"><option value="0">見せない</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}位まで</option>`).join('')}</select></label></p>
+    <button class="sub" id="close">部屋を閉じる</button>`);
+    $('#top').onchange=e=>{$('#list').innerHTML=list.filter(p=>p.rank<=+e.target.value).map(p=>
+      `<div class="card rank">${p.rank}位　${esc(p.name)}　${p.score}点<p>正解 ${p.right}/${total}　平均 ${p.avg===null?'-':p.avg.toFixed(1)+'秒'}</p></div>`).join('')};
+    on('#close',close);
+  }
+  function draw(){
+    const key=room.state+room.qKey;if(key===view)return count();view=key;clearInterval(tick);ending=false;
+    if(room.state==='lobby'){
+      show(`<p>部屋の番号</p><div class="code">${code}</div><p><span id="num">0</span> / ${room.max}人</p><div id="names"></div>
+      <p><button id="start" disabled>スタート</button><button class="sub" id="close">部屋を閉じる</button></p>`);
+      on('#start',()=>ask(0));on('#close',close);count();
+    }else if(room.state==='end') final();
+    else{
+      const n=idx(),x=quiz.questions[n],rv=room.state==='reveal';
+      const picks=[0,1,2,3].map(i=>got(room.qKey).filter(([,a])=>a.c===i).length);
+      show(`<p>第${n+1}問 / ${total}問　部屋 ${code}</p><h2>${esc(x.q)}</h2>
+      <div class="grid">${x.c.map((c,i)=>`<div class="choice c${i} ${rv&&i!==x.a?'dim':''}">${SHAPE[i]} ${esc(c)}${rv?`（${picks[i]}人）`:''}</div>`).join('')}</div>
+      ${rv?`<button id="next">${n+1<total?'次の問題へ':'けっか発表'}</button>`:`<p class="rank">のこり <b id="left"></b> 秒　答えた人 <span id="num">0</span>/${players().length}</p><button class="sub" id="end">しめきる</button>`}
+      <button class="sub" id="close">部屋を閉じる</button>`);
+      on('#close',close);
+      if(rv) on('#next',()=>n+1<total?ask(n+1):update(R,{state:'end'}).catch(fail));
+      else{
+        on('#end',reveal);
+        const t=()=>{const ms=room.startAt+room.limit*1000-now();$('#left').textContent=Math.max(0,Math.ceil(ms/1000));if(ms<=0)reveal()};
+        t();tick=setInterval(t,200);count();
+      }
+    }
+  }
+  unsub.push(onValue(R,s=>{room=s.val();if(!room){stop();return quizList()}
+    // 出題した時刻を残しておき、最後に速さを計算する
+    if(room.state==='reveal'&&room.times?.[room.qKey]===undefined) update(R,{['times/'+room.qKey]:room.startAt}).catch(fail);
+    draw()},fail));
+  unsub.push(onValue(ref(db,'answers/'+code),s=>{answers=s.val()||{};if(!room)return;if(room.state==='end')final();else count()},fail));
+}
+</script>
+</body>
+</html>
