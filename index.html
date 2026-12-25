@@ -30,6 +30,10 @@ button:disabled{opacity:.4}
 .code{font-size:clamp(60px,14vw,160px);letter-spacing:.1em}
 .name{display:inline-block;background:#fff;border-radius:20px;padding:8px 18px;margin:5px;font-size:24px;box-shadow:0 1px 4px #0002}
 .rank{font-size:clamp(22px,3vw,36px)}
+.timer{font-size:clamp(28px,4vw,48px)}
+.timer b{display:inline-block;min-width:2.2em;font-size:2em;font-variant-numeric:tabular-nums}
+.timer.hurry{color:#c62828}
+
 </style>
 </head>
 <body>
@@ -63,6 +67,19 @@ addEventListener('hashchange',()=>location.reload());
 await new Promise(r=>{const u=onAuthStateChanged(auth,()=>{u();r()})});
 isTeacher?teacherStart():childStart().catch(fail);
 
+/* ----- 効果音（先生の画面だけ） ----- */
+let ac=null, soundOn=load('sound')!==false;
+addEventListener('pointerdown',()=>{if(location.hash!=='#teacher')return;try{ac??=new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch{}});
+function play(notes,len=.12){
+  if(!soundOn||!ac)return;
+  notes.forEach((f,i)=>{const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+i*len;
+    o.frequency.value=f;g.gain.setValueAtTime(.2,t);g.gain.exponentialRampToValueAtTime(.001,t+len);
+    o.connect(g).connect(ac.destination);o.start(t);o.stop(t+len)});
+}
+const SE={start:()=>play([523,784]),tick:()=>play([880]),reveal:()=>play([659,784,1047],.18),end:()=>play([523,659,784,1047,784,1047],.2)};
+const soundBtn=()=>`<button class="sub" id="snd">${soundOn?'🔊 音あり':'🔇 音なし'}</button>`;
+const bindSound=()=>on('#snd',b=>{soundOn=!soundOn;save('sound',soundOn);b.textContent=soundOn?'🔊 音あり':'🔇 音なし'});
+
 /* ========== 児童 ========== */
 async function childStart(){
   if(!auth.currentUser) await signInAnonymously(auth);
@@ -93,7 +110,7 @@ function joinForm(msg=''){
   });
 }
 function childRoom(code){
-  stop();const uid=auth.currentUser.uid, mine={};let view='';
+  stop();const uid=auth.currentUser.uid, mine=load('child')?.mine||{};let view='';
   unsub.push(onValue(ref(db,'rooms/'+code),s=>{
     const r=s.val();
     if(!r) return joinForm('部屋は閉じられました');
@@ -105,14 +122,23 @@ function childRoom(code){
       if(mine[r.qKey]!==undefined) return done();
       show(`<div class="play"><h2>${esc(r.question?.q)}</h2><div class="pad">${SHAPE.map((m,i)=>`<button class="c${i}" data-i="${i}"><b>${m}</b>${esc(r.question?.c?.[i])}</button>`).join('')}</div></div>`);
       on('.pad button',async b=>{
-        const i=+b.dataset.i;mine[r.qKey]=i;done();
+        const i=+b.dataset.i;mine[r.qKey]=i;save('child',{code,mine});done();
         try{await set(ref(db,`answers/${code}/${r.qKey}/${uid}`),{c:i,at:serverTimestamp()})}
-        catch{show('<h2>この問題は受付が<br>おわりました</h2>')}
+        catch{delete mine[r.qKey];save('child',{code,mine});view='';show('<h2>答えがとどきません<br>でした</h2>')}
       });
+    } else if(r.state==='paused'){
+      show(`<h1>${me}</h1><h2>⏸ ちょっと待ってね</h2>`);
     } else if(r.state==='reveal'){
       const c=mine[r.qKey];
       show(`<h1>${me}</h1><h2>${c===r.correct?'⭕ せいかい！':c===undefined?'画面を見てね':'❌ ざんねん'}</h2>`);
-    } else show('<h1>おしまい！</h1><h2>大きい画面を見てね</h2>');
+    } else{
+      // まちがえた問題と、答えなかった問題を見直す
+      const miss=(r.review||[]).map((x,n)=>({x,n,my:mine['q'+n]})).filter(m=>m.my!==m.x.a);
+      const line=(x,i)=>`<span class="choice c${i}" style="min-height:0;padding:10px;font-size:20px">${SHAPE[i]} ${esc(x.c[i])}</span>`;
+      show(`<h1>おしまい！</h1>${miss.length?`<p>まちがえた問題を見直そう（${miss.length}問）</p>`+miss.map(({x,n,my})=>
+        `<div class="card"><p>第${n+1}問　${esc(x.q)}</p><p>あなたの答え</p>${my===undefined?'<p>（答えていない）</p>':line(x,my)}<p>⭕ 正しい答え</p>${line(x,x.a)}</div>`).join(''):'<h2>全問せいかい！🎉</h2>'}`);
+      scrollTo(0,0);
+    }
   },fail));
 }
 
@@ -147,7 +173,7 @@ async function quizList(){
 /* ----- おまかせ問題 ----- 1行は「問題|正解|ちがい|ちがい|ちがい」 */
 const BANK={
 '低学年（1・2年）':{
-'生活':`春にさく花はどれ？|サクラ|ヒマワリ|コスモス|アサガオ
+'生活':`春にさく花はどれ？|サクラ|ヒマワリ|コスモス|ツバキ
 夏にさく花はどれ？|ヒマワリ|サクラ|ウメ|スイセン
 秋に赤や黄色になるのは？|はっぱ|空き地の土|雲|石
 アサガオのたねをまくのはいつごろ？|春|秋|冬|一年の終わり
@@ -242,7 +268,7 @@ const BANK={
 火事のときにかける電話番号は？|119|110|117|104
 事件や事故で警察をよぶ電話番号は？|110|119|118|177
 りんごの生産量が日本一の県は？|青森県|長野県|山形県|岩手県
-北の反対は南。では、東の反対は？|西|北|南|上
+北と南の反対で、東の反対は？|西|北|南|上
 スーパーで、品物がどこでとれたかを示すのは？|産地|定価|消費期限|内容量
 工場で、同じ品物を次々に組み立てる流れを何という？|流れ作業|手作業だけ|田植え|出荷停止
 消防署の人の仕事はどれ？|火を消す|手紙を配る|パンを売る|本を貸す
@@ -258,7 +284,7 @@ const BANK={
 「動物」の「物」の部首は？|うしへん|てへん|きへん|さんずい
 「海」の部首は？|さんずい|にんべん|くさかんむり|ごんべん
 ローマ字の「ki」は何と読む？|き|か|け|こ
-「花がさく」の主語は？|花が|さく|く|がさ
+「花がさく」の主語は？|花が|さく|花|がさ
 「ねこの手もかりたい」の意味は？|とてもいそがしい|ねこが好き|手が小さい|ひまである
 「さるも木から落ちる」の意味は？|名人も失敗することがある|さるは木がきらい|高い所はあぶない|練習はいらない
 「早起きは三文の」何？|徳|毒|役|福
@@ -341,7 +367,7 @@ const BANK={
 「食べる」の尊敬語は？|召し上がる|いただく|食べます|ちょうだいする
 「対象」と同じ読みで「くらべ合わせる」意味の言葉は？|対照|大将|大勝|隊商
 「あたたかい部屋」の「あたたかい」を漢字で書くと？|暖かい|温かい|熱かい|厚かい
-「はかる」：体重をはかるは？|量る|測る|図る|謀る
+「はかる」：体重をはかるは？|量る|計る|図る|謀る
 熟語「高低」の組み立ては？|反対の意味の字|似た意味の字|上が下を打ち消す|主語と述語
 熟語「読書」の組み立ては？|下の字が「〜を」にあたる|反対の意味|同じ字|上が打ち消し
 「未」がつくと打ち消しになる熟語は？|未完成|大成功|新記録|最高点
@@ -367,8 +393,8 @@ const BANK={
 「SDGs」の目標の数は？|17|7|10|30
 日本の国鳥とされるのは？|キジ|ツル|スズメ|ハト
 将棋で、たて横にいくつでも進める駒は？|飛車|角行|桂馬|歩兵
-バスケットボールの試合で、コートに出るのは1チーム何人？|5人|6人|9人|11人
-オリンピックのバレーボール（屋内）で、コートに出るのは1チーム何人？|6人|5人|9人|7人
+バスケットボールは1チーム何人で試合をする？（5人制）|5人|6人|9人|11人
+バレーボール（6人制）の1チームは？|6人|5人|9人|7人
 ベートーベンは何をした人？|作曲家|画家|探検家|発明家
 富士山がまたがる県は山梨県とどこ？|静岡県|長野県|神奈川県|愛知県`
 }
@@ -474,6 +500,11 @@ function hostRoom({code,quiz}){
   const players=()=>Object.entries(room?.players||{});
   const idx=()=>+room.qKey.slice(1);
   const got=k=>Object.entries(answers[k]||{}).filter(([u])=>room.players?.[u]);
+  const pauses=k=>Object.values(room.pauses?.[k]||{});
+  // その時刻までに止まっていた時間の合計
+  const stopped=(k,until)=>pauses(k).reduce((s,x)=>s+(x.to&&x.to<=until?x.to-x.from:0),0);
+  const pause=()=>update(R,{state:'paused',[`pauses/${room.qKey}/p${pauses(room.qKey).length}/from`]:serverTimestamp()}).catch(fail);
+  const resume=()=>update(R,{state:'question',[`pauses/${room.qKey}/p${pauses(room.qKey).length-1}/to`]:serverTimestamp()}).catch(fail);
   const close=async()=>{if(!confirm('部屋を閉じますか？この回の結果は消えます。'))return;stop();
     try{await remove(ref(db,'answers/'+code));await remove(R)}catch(e){fail(e)}quizList()};
   // 児童の画面にも出すので、問題文と選択肢を送る（正解は送らない）
@@ -482,12 +513,13 @@ function hostRoom({code,quiz}){
   function count(){
     if(room.state==='lobby'){$('#names').innerHTML=players().map(([,p])=>`<span class="name">${esc(p.name)}</span>`).join('');
       $('#num').textContent=players().length;$('#start').disabled=!players().length}
-    if(room.state==='question'){const n=got(room.qKey).length;$('#num').textContent=n;if(players().length&&n>=players().length)reveal()}
+    if(room.state==='question'||room.state==='paused'){const n=got(room.qKey).length;$('#num').textContent=n;
+      if(room.state==='question'&&players().length&&n>=players().length)reveal()}
   }
   function results(){
     return players().map(([u,p])=>{let score=0,right=0,time=0,done=0;
       quiz.questions.forEach((x,n)=>{const a=answers['q'+n]?.[u];if(!a)return;
-        const t=a.at-(room.times?.['q'+n]??a.at);done++;time+=Math.max(0,t)/1000;
+        const t=a.at-(room.times?.['q'+n]??a.at)-stopped('q'+n,a.at);done++;time+=Math.max(0,t)/1000;
         if(a.c===x.a){right++;score+=Math.round(1000-500*Math.min(1,Math.max(0,t/(room.limit*1000))))}});
       return{name:p.name,score,right,avg:done?time/done:null}}).sort((a,b)=>b.score-a.score);
   }
@@ -495,32 +527,50 @@ function hostRoom({code,quiz}){
     const list=results(), rate=Math.round(100*list.reduce((s,p)=>s+p.right,0)/(total*list.length||1));
     let rank=0,prev=null;list.forEach((p,i)=>{if(p.score!==prev){rank=i+1;prev=p.score}p.rank=rank});
     show(`<h1>けっか発表</h1><h2>クラスの正答率 ${rate}％</h2><div id="list"></div>
+    <p><button id="weakBtn">みんながまちがえた問題</button></p><div id="weak"></div>
     <p><label>表示する順位：<select id="top"><option value="0">見せない</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}位まで</option>`).join('')}</select></label></p>
     <button class="sub" id="close">部屋を閉じる</button>`);
     $('#top').onchange=e=>{$('#list').innerHTML=list.filter(p=>p.rank<=+e.target.value).map(p=>
       `<div class="card rank">${p.rank}位　${esc(p.name)}　${p.score}点<p>正解 ${p.right}/${total}　平均 ${p.avg===null?'-':p.avg.toFixed(1)+'秒'}</p></div>`).join('')};
+    on('#weakBtn',()=>{
+      if($('#weak').innerHTML){$('#weak').innerHTML='';return}
+      const weak=quiz.questions.map((x,n)=>({x,n,miss:list.length-players().filter(([u])=>answers['q'+n]?.[u]?.c===x.a).length}))
+        .filter(w=>w.miss>0).sort((a,b)=>b.miss-a.miss||a.n-b.n);
+      $('#weak').innerHTML=weak.length?weak.map(({x,n,miss})=>`<div class="card"><p>第${n+1}問　まちがい ${miss}/${list.length}人（答えなかった人をふくむ）</p><h2>${esc(x.q)}</h2>
+        <div class="grid">${x.c.map((c,i)=>`<div class="choice c${i} ${i!==x.a?'dim':''}">${SHAPE[i]} ${esc(c)}（${got('q'+n).filter(([,a])=>a.c===i).length}人）</div>`).join('')}</div></div>`).join('')
+        :'<h2>全員、全問せいかい！</h2>';
+    });
     on('#close',close);
   }
   function draw(){
-    const key=room.state+room.qKey;if(key===view)return count();view=key;clearInterval(tick);ending=false;
+    const key=room.state+room.qKey;if(key===view)return count();const before=view;view=key;clearInterval(tick);ending=false;
     if(room.state==='lobby'){
       show(`<p>部屋の番号</p><div class="code">${code}</div><p><span id="num">0</span> / ${room.max}人</p><div id="names"></div>
       <p><button id="start" disabled>スタート</button><button class="sub" id="close">部屋を閉じる</button></p>`);
       on('#start',()=>ask(0));on('#close',close);count();
-    }else if(room.state==='end') final();
+    }else if(room.state==='end'){final();if(before)SE.end()}
     else{
-      const n=idx(),x=quiz.questions[n],rv=room.state==='reveal';
+      const n=idx(),x=quiz.questions[n],rv=room.state==='reveal', held=room.state==='paused';
+      if(rv&&before) SE.reveal();
+      if(room.state==='question'&&before&&!before.startsWith('paused')) SE.start();
       const picks=[0,1,2,3].map(i=>got(room.qKey).filter(([,a])=>a.c===i).length);
-      show(`<p>第${n+1}問 / ${total}問　部屋 ${code}</p><h2>${esc(x.q)}</h2>
+      show(`<p>第${n+1}問 / ${total}問　部屋 ${code}</p>${rv?'':'<div class="timer" id="timer">のこり <b id="left"></b> 秒</div>'}<h2>${esc(x.q)}</h2>
       <div class="grid">${x.c.map((c,i)=>`<div class="choice c${i} ${rv&&i!==x.a?'dim':''}">${SHAPE[i]} ${esc(c)}${rv?`（${picks[i]}人）`:''}</div>`).join('')}</div>
-      ${rv?`<button id="next">${n+1<total?'次の問題へ':'けっか発表'}</button>`:`<p class="rank">のこり <b id="left"></b> 秒　答えた人 <span id="num">0</span>/${players().length}</p><button class="sub" id="end">しめきる</button>`}
+      ${rv?`<button id="next">${n+1<total?'次の問題へ':'けっか発表'}</button>`:`<p class="rank">${held?'⏸ 一時停止中　':''}答えた人 <span id="num">0</span>/${players().length}</p><button id="hold">${held?'▶ 再開する':'⏸ 一時停止'}</button><button class="sub" id="end">しめきる</button>`}
+      ${soundBtn()}
       <button class="sub" id="close">部屋を閉じる</button>`);
-      on('#close',close);
-      if(rv) on('#next',()=>n+1<total?ask(n+1):update(R,{state:'end'}).catch(fail));
+      on('#close',close);bindSound();
+      if(rv) on('#next',()=>n+1<total?ask(n+1):update(R,{state:'end',review:quiz.questions}).catch(fail));
       else{
-        on('#end',reveal);
-        const t=()=>{const ms=room.startAt+room.limit*1000-now();$('#left').textContent=Math.max(0,Math.ceil(ms/1000));if(ms<=0)reveal()};
-        t();tick=setInterval(t,200);count();
+        on('#end',reveal);on('#hold',held?resume:pause);
+        let last=null;
+        const t=()=>{const k=room.qKey,open=pauses(k).find(x=>!x.to),at=held&&open?open.from:now();
+          const ms=room.limit*1000-(at-room.startAt-stopped(k,at)),sec=Math.max(0,Math.ceil(ms/1000));
+          $('#left').textContent=sec;$('#timer').classList.toggle('hurry',sec<=5);
+          if(held)return;
+          if(sec!==last&&sec<=5&&sec>0)SE.tick();last=sec;
+          if(ms<=0)reveal()};
+        t();if(!held)tick=setInterval(t,200);count();
       }
     }
   }
